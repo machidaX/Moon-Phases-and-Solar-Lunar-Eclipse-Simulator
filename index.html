@@ -1,0 +1,364 @@
+﻿<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>月の満ち欠けと日食月食シミュレーター v5.9.0</title>
+    <style>
+        body { font-family: sans-serif; background: #000; color: white; margin: 0; overflow: hidden; user-select: none; touch-action: none; }
+        canvas { display: block; background: #0f172a; } 
+        .ui-panel { position: absolute; top: 10px; left: 10px; background: rgba(0,0,0,0.85); padding: 15px; border-radius: 10px; border: 1px solid #444; z-index: 100; width: 280px; }
+        .app-title { font-size: 0.7rem; color: #888; margin-bottom: 5px; display: flex; justify-content: space-between; }
+        .bottom-panel { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 100; }
+        .btn-group { display: flex; gap: 5px; margin-top: 5px; }
+        button { background: #333; color: white; border: 1px solid #666; padding: 6px 12px; cursor: pointer; border-radius: 4px; font-size: 0.85rem; }
+        button.active { background: #004d4d; border-color: #00ffff; }
+        .dive-btn { background: #d32f2f; color: white; font-weight: bold; padding: 10px 30px; border-radius: 30px; border: none; cursor: pointer; font-size: 1.1rem; }
+        .eclipse-frame { position: absolute; top: 10px; right: 10px; width: 180px; height: 180px; background: #000; border: 2px solid #ff0; display: none; border-radius: 5px; overflow: hidden; }
+    </style>
+</head>
+<body>
+
+
+<div class="ui-panel">
+    <div class="app-title"><span>天文シミュレーター</span><span>v5.9.0</span></div>
+    <div id="phase-text" style="text-align:center; font-weight:bold; font-size:1.1rem; color:#00ffff; height: 1.5em;">新月</div>
+    <div id="timer-val" style="text-align:center; font-family:monospace; color:#0ff;">0.0 日</div>
+    <hr style="border:0; border-top:1px solid #444; margin:10px 0;">
+    <div style="font-size:0.75rem;">自転（時間移動）</div>
+    <input type="range" id="time-slider" min="0" max="360" value="0" style="width:100%;">
+    <div class="btn-group">
+        <button onclick="setTime(0)">昼</button>
+        <button onclick="setTime(90)">夕方</button>
+        <button onclick="setTime(180)">夜</button>
+        <button onclick="setTime(270)">明け方</button>
+    </div>
+    <div style="margin-top:10px; font-size:0.75rem;">公転スピード</div>
+    <div class="btn-group">
+        <button id="sp-0" onclick="setSpeed(0)" class="active">停止</button>
+        <button id="sp-1" onclick="setSpeed(0.002)">遅め</button>
+        <button id="sp-2" onclick="setSpeed(0.005)">標準</button>
+        <button id="sp-3" onclick="setSpeed(0.015)">速め</button>
+    </div>
+</div>
+
+
+<div class="eclipse-frame" id="eclipse-ui">
+    <div id="eclipse-title" style="text-align:center; color:#ff0; font-size:0.7rem; background:rgba(255,255,0,0.2);">ECLIPSE VIEW</div>
+    <canvas id="eclipseCanvas" width="180" height="180"></canvas>
+</div>
+
+
+<div class="bottom-panel"><button id="dive-btn" class="dive-btn">地上から空を見上げる ↓</button></div>
+<canvas id="mainCanvas"></canvas>
+
+
+<script>
+const canvas = document.getElementById('mainCanvas'), ctx = canvas.getContext('2d');
+const eCanvas = document.getElementById('eclipseCanvas'), eCtx = eCanvas.getContext('2d');
+let moonAngle = 0, personAngle = 0, orbitSpeed = 0;
+let isDiving = false, diveProgress = 0, eclipseMode = false;
+let secretCount = 0, isDraggingMoon = false;
+let eclipseOffset = 0, eclipseAngle = 0;
+const earthR = 55, orbitR = 230;
+const stars = Array.from({length: 100}, () => ({x: Math.random(), y: Math.random(), s: Math.random()}));
+
+
+function init() {
+    window.addEventListener('resize', resize); resize();
+    document.getElementById('time-slider').oninput = (e) => personAngle = (parseInt(e.target.value) * Math.PI / 180);
+    document.getElementById('dive-btn').onclick = function() {
+        isDiving = !isDiving;
+        if (isDiving) setSpeed(0);
+        this.innerText = isDiving ? "宇宙視点へ戻る ↑" : "地上から空を見上げる ↓";
+    };
+
+
+    const getPos = (e) => {
+        const rect = canvas.getBoundingClientRect();
+        const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+        const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+        return { x: clientX - rect.left - canvas.width/2, y: clientY - rect.top - canvas.height/2 };
+    };
+
+
+    const handleStart = (e) => {
+        if (isDiving) return;
+        const pos = getPos(e);
+        if (pos.x < 0 && Math.sqrt(pos.x**2 + pos.y**2) < earthR) {
+            secretCount++;
+            if (secretCount === 5) { 
+                eclipseMode = !eclipseMode; 
+                document.getElementById('eclipse-ui').style.display = eclipseMode ? 'block' : 'none'; 
+                secretCount = 0; 
+            }
+        }
+        const mX = Math.cos(-moonAngle) * orbitR, mY = Math.sin(-moonAngle) * orbitR;
+        if (Math.sqrt((pos.x-mX)**2 + (pos.y-mY)**2) < 50) isDraggingMoon = true;
+    };
+
+
+    const handleMove = (e) => {
+        if (isDraggingMoon && !isDiving) {
+            const pos = getPos(e);
+            const oldAngle = moonAngle;
+            moonAngle = -Math.atan2(pos.y, pos.x);
+            if (Math.cos(oldAngle) > 0.9 && Math.cos(moonAngle) <= 0.9) randomizeEclipse();
+            if (e.cancelable) e.preventDefault();
+        }
+    };
+
+
+    canvas.addEventListener('mousedown', handleStart);
+    window.addEventListener('mousemove', handleMove);
+    window.addEventListener('mouseup', () => isDraggingMoon = false);
+    canvas.addEventListener('touchstart', handleStart, {passive: false});
+    canvas.addEventListener('touchmove', handleMove, {passive: false});
+    canvas.addEventListener('touchend', () => isDraggingMoon = false);
+    
+    randomizeEclipse();
+    requestAnimationFrame(update);
+}
+
+
+function randomizeEclipse() {
+    const r = Math.random();
+    eclipseAngle = (Math.random() - 0.5) * 0.1;
+    if (r < 0.20) { eclipseOffset = (Math.random() - 0.5) * 1.4; } 
+    else if (r < 0.25) { eclipseOffset = 2.0 + Math.random() * 2.5; if (Math.random() > 0.5) eclipseOffset *= -1; } 
+    else if (r < 0.90) { eclipseOffset = 5.0 + Math.random() * 75; if (Math.random() > 0.5) eclipseOffset *= -1; } 
+    else { eclipseOffset = 85 + Math.random() * 20; if (Math.random() > 0.5) eclipseOffset *= -1; }
+}
+
+
+function setTime(deg) { personAngle = deg * Math.PI / 180; document.getElementById('time-slider').value = deg; }
+function setSpeed(s) {
+    orbitSpeed = s;
+    document.querySelectorAll('[id^="sp-"]').forEach(b => b.classList.remove('active'));
+    document.getElementById(`sp-${s===0?0:s<0.003?1:s<0.01?2:3}`).classList.add('active');
+}
+
+
+function update() {
+    if (!isDraggingMoon) {
+        const oldA = moonAngle;
+        moonAngle += orbitSpeed;
+        if (Math.sin(oldA) < 0 && Math.sin(moonAngle) >= 0) randomizeEclipse();
+    }
+    diveProgress += ((isDiving ? 1 : 0) - diveProgress) * 0.07;
+    draw();
+    if (eclipseMode) drawEclipseView();
+    updateUI();
+    requestAnimationFrame(update);
+}
+
+
+function updateUI() {
+    let normA = ((moonAngle % (Math.PI*2)) + (Math.PI*2)) % (Math.PI*2);
+    let day = (normA / (Math.PI*2)) * 29.5;
+    document.getElementById('timer-val').innerText = day.toFixed(1) + " 日";
+    let phase = (normA < 0.15 || normA > Math.PI*2 - 0.15) ? "新月" : 
+                (Math.abs(normA - Math.PI/2) < 0.15) ? "上弦の月" :
+                (Math.abs(normA - Math.PI) < 0.15) ? "満月" :
+                (Math.abs(normA - Math.PI*1.5) < 0.15) ? "下弦の月" : "満ち欠け中";
+    document.getElementById('phase-text').innerText = phase;
+}
+
+
+function drawDetailedPerson(pCtx, scale) {
+    pCtx.save();
+    pCtx.strokeStyle = "white"; pCtx.lineWidth = 2 / scale;
+    pCtx.beginPath(); pCtx.moveTo(-30, 0); pCtx.lineTo(30, 0); pCtx.stroke();
+    pCtx.strokeStyle = "#ff0"; pCtx.lineWidth = 3 / scale;
+    pCtx.beginPath(); pCtx.moveTo(0, 0); pCtx.lineTo(0, -35); pCtx.stroke();
+    pCtx.strokeStyle = "white"; pCtx.lineWidth = 2 / scale;
+    pCtx.beginPath(); pCtx.arc(0, -24, 4, 0, Math.PI*2); pCtx.moveTo(0, -20); pCtx.lineTo(0, -8); 
+    pCtx.moveTo(-8, -16); pCtx.lineTo(8, -16); pCtx.moveTo(0, -8); pCtx.lineTo(-6, 0); pCtx.moveTo(0, -8); pCtx.lineTo(6, 0); pCtx.stroke();
+    pCtx.fillStyle = "#0f0"; pCtx.font = `bold 11px sans-serif`; pCtx.textAlign = "center";
+    pCtx.fillText("東", -40, 0); pCtx.fillText("西", 40, 0);
+    pCtx.restore();
+}
+
+
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    
+    // 日食による暗転計算
+    let normA = ((moonAngle % (Math.PI*2)) + (Math.PI*2)) % (Math.PI*2);
+    let eclipseDist = Math.sqrt(Math.pow(Math.sin(moonAngle)*350, 2) + Math.pow(eclipseOffset, 2));
+    let eclipseDarkness = eclipseMode ? Math.max(0, 1 - eclipseDist/100) : 0;
+    
+    const dayLight = Math.max(-0.2, Math.cos(personAngle));
+    const centerX = canvas.width/2, centerY = canvas.height/2;
+
+
+    // 背景描画
+    if (diveProgress > 0.01) {
+        let r, g, b;
+        if (dayLight > 0.2) { r = 30; g = 100; b = 220; }
+        else if (dayLight > -0.1) { r = 200; g = 80; b = 30; }
+        else { r = 5; g = 10; b = 40; }
+        
+        // 日食による暗転適用
+        r *= (1 - eclipseDarkness * 0.9);
+        g *= (1 - eclipseDarkness * 0.9);
+        b *= (1 - eclipseDarkness * 0.8);
+        
+        ctx.fillStyle = `rgb(${r*diveProgress}, ${g*diveProgress}, ${b*diveProgress})`;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        
+        // 暗い時に星を描画
+        if (dayLight < 0.1 || eclipseDarkness > 0.5) {
+            ctx.fillStyle = `rgba(255,255,255,${Math.max(0, (eclipseDarkness - 0.3)*2)})`;
+            stars.forEach(s => ctx.fillRect(s.x*canvas.width, s.y*canvas.height, s.s*2, s.s*2));
+        }
+    }
+
+
+    const obsX = Math.cos(-personAngle) * earthR, obsY = Math.sin(-personAngle) * earthR;
+    const mX = Math.cos(-moonAngle) * orbitR, mY = Math.sin(-moonAngle) * orbitR;
+    const zoomScale = 1 + diveProgress * 18;
+
+
+    ctx.save();
+    if (diveProgress < 0.99) {
+        ctx.save();
+        ctx.translate(centerX, centerY);
+        ctx.rotate((personAngle - Math.PI/2) * diveProgress);
+        ctx.scale(zoomScale, zoomScale);
+        ctx.translate(-obsX * diveProgress, -obsY * diveProgress);
+
+
+        ctx.fillStyle = "#ffcc00"; ctx.beginPath(); ctx.arc(600, 0, 80, 0, Math.PI*2); ctx.fill();
+
+
+        if (eclipseMode) {
+            ctx.fillStyle = "rgba(0, 0, 0, 0.5)";
+            ctx.save(); ctx.translate(mX, mY); 
+            ctx.beginPath(); ctx.moveTo(0, -15); ctx.lineTo(-800, -25); ctx.lineTo(-800, 25); ctx.lineTo(0, 15); ctx.fill();
+            ctx.restore();
+        }
+
+
+        ctx.setLineDash([5, 5]); ctx.strokeStyle = "rgba(255,255,0,0.6)"; ctx.lineWidth = 1.5/zoomScale;
+        ctx.beginPath(); ctx.moveTo(obsX, obsY); ctx.lineTo(mX, mY); ctx.stroke(); ctx.setLineDash([]);
+
+
+        ctx.save(); ctx.globalAlpha = Math.max(0, 1 - diveProgress * 2);
+        ctx.fillStyle = '#1e90ff'; ctx.beginPath(); ctx.arc(0, 0, earthR, 0, Math.PI*2); ctx.fill();
+        if (eclipseMode && mX > 0) {
+            ctx.save(); ctx.beginPath(); ctx.arc(0, 0, earthR, 0, Math.PI*2); ctx.clip();
+            ctx.fillStyle = "rgba(0,0,0,0.7)"; ctx.beginPath(); ctx.arc(mX, mY, 30, 0, Math.PI*2); ctx.fill();
+            ctx.restore();
+        }
+        ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.beginPath(); ctx.arc(0, 0, earthR+1, Math.PI/2, -Math.PI/2, false); ctx.fill();
+        ctx.restore();
+
+
+        if (eclipseMode) {
+            ctx.fillStyle = "rgba(0, 0, 0, 0.5)";
+            ctx.beginPath(); ctx.moveTo(0, -earthR); ctx.lineTo(-800, -earthR); ctx.lineTo(-800, earthR); ctx.lineTo(0, earthR); ctx.fill();
+        }
+
+
+        ctx.save(); ctx.translate(obsX, obsY); ctx.rotate(-personAngle + Math.PI/2);
+        drawDetailedPerson(ctx, zoomScale); ctx.restore();
+
+
+        ctx.save(); ctx.translate(mX, mY);
+        ctx.beginPath(); ctx.arc(0,0,15,0,Math.PI*2); ctx.fillStyle="#222"; ctx.fill();
+        ctx.beginPath(); ctx.arc(0,0,15,-Math.PI/2,Math.PI/2); ctx.fillStyle="#eee"; ctx.fill();
+        ctx.restore(); ctx.restore();
+    }
+
+
+    if (diveProgress > 0.4) {
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, (diveProgress - 0.4) * 2);
+        const horizonY = canvas.height * 0.75;
+        ctx.fillStyle = "#051505"; ctx.fillRect(0, horizonY, canvas.width, canvas.height - horizonY);
+        
+        const diffS = 0 - personAngle;
+        const sunX = centerX - Math.sin(diffS) * (canvas.width * 0.45), sunY = horizonY - Math.cos(diffS) * (canvas.height * 0.6);
+        if (sunY < horizonY + 100) {
+            ctx.save(); ctx.translate(sunX, sunY);
+            const g = ctx.createRadialGradient(0,0,0,0,0,60); g.addColorStop(0, "#fff500"); g.addColorStop(1, "transparent");
+            ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0,0,60,0,Math.PI*2); ctx.fill(); ctx.restore();
+        }
+
+
+        let diffM = moonAngle - personAngle;
+        while(diffM < -Math.PI) diffM += Math.PI*2; while(diffM > Math.PI) diffM -= Math.PI*2;
+        const moonX = centerX - Math.sin(diffM) * (canvas.width * 0.45), moonY = horizonY - Math.cos(diffM) * (canvas.height * 0.6);
+        
+        if (moonY < horizonY + 300) {
+            ctx.setLineDash([5, 5]); ctx.strokeStyle = "rgba(255,255,0,0.4)";
+            ctx.beginPath(); ctx.moveTo(centerX, horizonY); ctx.lineTo(moonX, moonY); ctx.stroke(); ctx.setLineDash([]);
+        }
+
+
+        if (moonY < horizonY + 100) {
+            ctx.save(); ctx.translate(moonX, moonY);
+            const tilt = Math.atan2(sunY - moonY, sunX - moonX); ctx.rotate(tilt);
+            let s = Math.cos(moonAngle);
+            ctx.beginPath(); ctx.arc(0,0,45,0,Math.PI*2); ctx.fillStyle="#111"; ctx.fill();
+            ctx.beginPath(); ctx.arc(0,0,45,-Math.PI/2,Math.PI/2); ctx.fillStyle="#eee"; ctx.fill();
+            ctx.beginPath(); ctx.ellipse(0,0,45*Math.abs(s),45,0,0,Math.PI*2); ctx.fillStyle=s>0?"#111":"#eee"; ctx.fill();
+            ctx.restore();
+        }
+
+
+        ctx.fillStyle = "white"; ctx.textAlign = "center"; ctx.font = "bold 20px sans-serif";
+        ctx.fillText("南", centerX, horizonY + 80); ctx.fillText("東", centerX - canvas.width*0.35, horizonY + 40); ctx.fillText("西", centerX + canvas.width*0.35, horizonY + 40);
+        ctx.save(); ctx.translate(centerX, horizonY); drawDetailedPerson(ctx, 1); ctx.restore();
+        ctx.restore();
+    }
+    ctx.restore();
+}
+
+
+function drawEclipseView() {
+    eCtx.clearRect(0,0,180,180);
+    let normA = ((moonAngle % (Math.PI*2)) + (Math.PI*2)) % (Math.PI*2);
+    const isSolarCandidate = (normA < 0.4 || normA > Math.PI*2 - 0.4);
+    const isLunarCandidate = (Math.abs(normA - Math.PI) < 0.4);
+    
+    eCtx.save(); eCtx.translate(90,90);
+    if (isSolarCandidate) {
+        let ox = -Math.sin(moonAngle) * 350;
+        let oy = eclipseOffset + ox * eclipseAngle; 
+        let dist = Math.sqrt(ox*ox + oy*oy);
+        let isTotal = (dist < 1.5), isAnnular = (!isTotal && dist < 5);
+        document.getElementById('eclipse-title').innerText = isTotal ? "皆既日食" : isAnnular ? "金環日食" : (dist < 80) ? "部分日食" : "日食なし";
+
+
+        if (isTotal) {
+            const g = eCtx.createRadialGradient(0,0,40,0,0,75);
+            g.addColorStop(0, "white"); g.addColorStop(0.3, "rgba(200,220,255,0.6)"); g.addColorStop(1, "transparent");
+            eCtx.fillStyle = g; eCtx.beginPath(); eCtx.arc(0,0,80,0,Math.PI*2); eCtx.fill();
+            eCtx.fillStyle = "#ff2200";
+            for(let i=0; i<8; i++){ eCtx.save(); eCtx.rotate(i * Math.PI/4); eCtx.beginPath(); eCtx.arc(40, 0, 3, 0, Math.PI*2); eCtx.fill(); eCtx.restore(); }
+        }
+        eCtx.fillStyle = "#ffcc00"; eCtx.beginPath(); eCtx.arc(0,0,40,0,Math.PI*2); eCtx.fill();
+        eCtx.fillStyle = "#000"; eCtx.beginPath(); eCtx.arc(ox, oy, isAnnular ? 38 : 40, 0, Math.PI*2); eCtx.fill();
+    } else if (isLunarCandidate) {
+        let ox = -Math.sin(moonAngle - Math.PI) * 350, oy = (eclipseOffset * 0.4) + ox * eclipseAngle;
+        let dist = Math.sqrt(ox*ox + oy*oy);
+        document.getElementById('eclipse-title').innerText = (dist < 70) ? ((dist < 30) ? "皆既月食" : "部分月食") : "月食なし";
+        eCtx.fillStyle = "rgba(40,10,10,0.8)"; eCtx.beginPath(); eCtx.arc(0,0,50,0,Math.PI*2); eCtx.fill();
+        eCtx.save(); eCtx.beginPath(); eCtx.arc(ox, oy, 20, 0, Math.PI*2); eCtx.clip();
+        eCtx.fillStyle = "#eee"; eCtx.fillRect(ox-20, oy-20, 40, 40);
+        eCtx.globalCompositeOperation = "source-atop";
+        const shadowG = eCtx.createRadialGradient(0,0,0,0,0,50);
+        shadowG.addColorStop(0, "rgba(150,40,30,0.9)"); shadowG.addColorStop(1, "rgba(0,0,0,0.8)");
+        eCtx.fillStyle = shadowG; eCtx.beginPath(); eCtx.arc(0,0,50,0,Math.PI*2); eCtx.fill();
+        eCtx.restore();
+    } else { document.getElementById('eclipse-title').innerText = "食なし"; }
+    eCtx.restore();
+}
+
+
+function resize() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+init();
+</script>
+</body>
+</html>
